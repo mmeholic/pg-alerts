@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>🪂 Dune Soaring Conditions</title>
+  <style>
+    :root {
+      --color-text-primary: #1a1a18;
+      --color-text-secondary: #555550;
+      --color-text-tertiary: #88887e;
+      --color-background-primary: #ffffff;
+      --color-background-secondary: #f4f2ed;
+      --color-border-tertiary: rgba(0,0,0,0.09);
+      --color-background-danger: #fdf0f0;
+      --color-border-danger: rgba(180,40,40,0.2);
+      --color-text-danger: #9a2020;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --color-text-primary: #e0ddd8;
+        --color-text-secondary: #aaa89e;
+        --color-text-tertiary: #66645e;
+        --color-background-primary: #1a1a18;
+        --color-background-secondary: #242420;
+        --color-border-tertiary: rgba(255,255,255,0.08);
+        --color-background-danger: #2a1212;
+        --color-border-danger: rgba(220,80,80,0.25);
+        --color-text-danger: #e07070;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--color-background-primary);
+      color: var(--color-text-primary);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      min-height: 100vh;
+    }
+    button {
+      background: transparent;
+      border: 0.5px solid var(--color-border-tertiary);
+      color: var(--color-text-secondary);
+      cursor: pointer;
+      border-radius: 6px;
+      font-family: inherit;
+    }
+    button:hover { background: var(--color-background-secondary); }
+    button:disabled { opacity: 0.4; cursor: default; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script type="text/babel">
+const { useState, useEffect } = React;
+
+const SITES = [
+  { id:"sunset",    name:"Sunset Beach",        short:"Sunset",    lat:46.0986,  lon:-123.9407, idealDir:270, dirTol:90, minMph:10, maxMph:15, maxGust:1.25, drive:"3.5 hrs", tier:0, note:"S / SW / NW / N – very flexible" },
+  { id:"areab",     name:"Ft Stevens Area B",    short:"Area B",    lat:46.2150,  lon:-124.0046, idealDir:247, dirTol:45, minMph:10, maxMph:15, maxGust:1.25, drive:"3.5 hrs", tier:0, note:"SW / WSW / W" },
+  { id:"iredale",   name:"Ft Stevens – Iredale", short:"Iredale",   lat:46.1742,  lon:-123.9778, idealDir:247, dirTol:45, minMph:10, maxMph:15, maxGust:1.25, drive:"3.5 hrs", tier:0, note:"SW / WSW / W – shipwreck beach" },
+  { id:"delrey",    name:"Del Rey Beach",        short:"Del Rey",   lat:46.0508,  lon:-123.9314, idealDir:338, dirTol:45, minMph:10, maxMph:15, maxGust:1.25, drive:"3.5 hrs", tier:0, note:"N / NW" },
+  { id:"oceanside", name:"Oceanside",            short:"Oceanside", lat:45.4543,  lon:-123.9647, idealDir:225, dirTol:35, minMph:10, maxMph:15, maxGust:1.25, drive:"~4 hrs",  tier:1, note:"SW – fall / spring best" },
+  { id:"kiwanda",   name:"Cape Kiwanda",         short:"Kiwanda",   lat:45.2241,  lon:-123.9728, idealDir:315, dirTol:45, minMph:12, maxMph:15, maxGust:1.25, drive:"~5 hrs",  tier:2, note:"WNW / NW / N – 240ft dune", sClosed:[3,9] },
+];
+const TIER_COLORS = ["#3a8dde","#f59e0b","#e05050"];
+
+function angleDiff(a,b){ return Math.abs(((a-b+180+360)%360)-180); }
+function degToCard(d){
+  const dirs=["N","NNE","NE","ENE","E","ESE","SE","SSE","S","SSW","SW","WSW","W","WNW","NW","NNW"];
+  return dirs[Math.round(((d%360)+360)%360/22.5)%16];
+}
+function fmtHour(hr){
+  if(hr===0||hr===24) return "12am";
+  if(hr===12) return "12pm";
+  return hr>12?`${hr-12}pm`:`${hr}am`;
+}
+function localDateStr(date){
+  return [date.getFullYear(),String(date.getMonth()+1).padStart(2,"0"),String(date.getDate()).padStart(2,"0")].join("-");
+}
+
+function scoreHour(h,s){
+  if(h.precip>0.1) return 0;
+  if(h.wcode>=45)  return 0;
+  if(h.vis!==null&&h.vis<5000) return 0;
+  const gr=h.ws>0.5?h.wg/h.ws:0;
+  if(gr>s.maxGust) return 0;
+  let speed;
+  if(h.ws>=s.minMph&&h.ws<=s.maxMph)   speed=40;
+  else if(h.ws<s.minMph)               speed=40*Math.pow(h.ws/s.minMph,1.5)*0.5;
+  else                                  speed=Math.max(0,40*(1-(h.ws-s.maxMph)/5)*0.25);
+  const diff=angleDiff(h.wd,s.idealDir);
+  const dir=diff<=s.dirTol?40*Math.pow(Math.cos(diff/s.dirTol*Math.PI/2),0.5):0;
+  const gust=gr<=1.0?20:20*Math.max(0,1-(gr-1.0)/(s.maxGust-1.0));
+  return Math.round(speed+dir+gust);
+}
+
+function bestWindow(hrs,site){
+  const W=3; let best={score:0,idx:-1,hours:[],scores:[]};
+  for(let i=0;i<=hrs.length-W;i++){
+    const chunk=hrs.slice(i,i+W);
+    const sc=chunk.map(h=>scoreHour(h,site));
+    if(sc.every(s=>s>0)){
+      const avg=sc.reduce((a,b)=>a+b,0)/W;
+      if(avg>best.score) best={score:Math.round(avg),idx:i,hours:chunk,scores:sc};
+    }
+  }
+  return best;
+}
+
+const T_DECAY=[0.95,0.85,0.73,0.60,0.48,0.38,0.30];
+function calcConf(win,di){
+  if(!win||win.score===0||!win.hours||!win.hours.length) return 0;
+  const tf=T_DECAY[Math.min(di,T_DECAY.length-1)];
+  const speeds=win.hours.map(h=>h.ws);
+  const mean=speeds.reduce((a,b)=>a+b,0)/speeds.length;
+  const cv=mean>0?Math.sqrt(speeds.reduce((a,s)=>a+(s-mean)**2,0)/speeds.length)/mean:0;
+  return Math.round(tf*Math.max(0.6,1-cv*1.2)*100);
+}
+function siteIsClosed(site){
+  if(!site.sClosed) return false;
+  const m=new Date().getMonth()+1;
+  return m>=site.sClosed[0]&&m<=site.sClosed[1];
+}
+function cellStyle(score){
+  if(!score||score<=0) return {bg:"#180c0c",fg:"#5c3030",border:"#2d1515",hue:0};
+  const t=Math.min(score,100)/100;
+  const hue=Math.round(t*120);
+  return {
+    bg:`hsl(${hue},55%,${(10+t*5).toFixed(1)}%)`,
+    fg:`hsl(${hue},80%,${(52+t*12).toFixed(1)}%)`,
+    border:`hsl(${hue},50%,${(18+t*5).toFixed(1)}%)`,
+    hue,
+  };
+}
+
+async function loadSite(site){
+  const qs=new URLSearchParams({
+    latitude:site.lat, longitude:site.lon,
+    hourly:"windspeed_10m,winddirection_10m,windgusts_10m,precipitation,weathercode,visibility",
+    wind_speed_unit:"mph", timezone:"America/Los_Angeles", forecast_days:7,
+  });
+  const res=await fetch(`https://api.open-meteo.com/v1/forecast?${qs}`);
+  if(!res.ok) throw new Error(`${site.name}: HTTP ${res.status}`);
+  const {hourly:H}=await res.json();
+  const hours=H.time.map((t,i)=>({
+    hr:parseInt(t.slice(11,13)), date:t.slice(0,10),
+    ws:H.windspeed_10m[i]||0, wd:H.winddirection_10m[i]||0,
+    wg:H.windgusts_10m[i]||0, precip:H.precipitation[i]||0,
+    wcode:H.weathercode[i]||0, vis:H.visibility?H.visibility[i]:null,
+  }));
+  const now=new Date();
+  const days=Array.from({length:6},(_,d)=>{
+    const target=new Date(now); target.setDate(now.getDate()+d);
+    const ds=localDateStr(target);
+    const flyHrs=hours.filter(h=>h.date===ds&&h.hr>=8&&h.hr<=17);
+    const win=bestWindow(flyHrs,site);
+    return {date:target,ds,score:win.score,conf:calcConf(win,d),win,flyHrs};
+  });
+  return {site,days};
+}
+
+function HourBars({flyHrs,win,site}){
+  if(!flyHrs||!flyHrs.length) return null;
+  const maxWs=Math.max(...flyHrs.map(h=>h.ws),site.maxMph+2,1);
+  const bw=11,gap=2,H=46,W=flyHrs.length*(bw+gap);
+  return (
+    <svg viewBox={`0 0 ${W} ${H+2}`} style={{width:"100%",height:52}}>
+      {flyHrs.map((h,i)=>{
+        const sc=scoreHour(h,site);
+        const cs=cellStyle(sc);
+        const bh=Math.max(2,(h.ws/maxWs)*H);
+        const inW=win.idx!==-1&&i>=win.idx&&i<win.idx+3;
+        return <rect key={i} x={i*(bw+gap)} y={H-bh} width={bw} height={bh}
+          fill={inW?cs.fg:cs.bg} stroke={inW?cs.fg:cs.border} strokeWidth={0.5} rx={1.5}/>;
+      })}
+      <line x1={0} y1={H-(site.minMph/maxWs)*H} x2={W} y2={H-(site.minMph/maxWs)*H}
+        stroke="rgba(255,255,255,0.2)" strokeWidth={0.5} strokeDasharray="2 2"/>
+      <line x1={0} y1={H-(site.maxMph/maxWs)*H} x2={W} y2={H-(site.maxMph/maxWs)*H}
+        stroke="rgba(255,255,255,0.3)" strokeWidth={0.5} strokeDasharray="2 2"/>
+    </svg>
+  );
+}
+
+function Detail({res,di,onClose}){
+  const {site}=res;
+  const day=res.days[di];
+  if(!day) return null;
+  const {score,conf,win,flyHrs}=day;
+  const cs=cellStyle(score);
+  const wHrs=win&&win.hours?win.hours:[];
+  const avgWs=wHrs.length?(wHrs.reduce((a,h)=>a+h.ws,0)/wHrs.length).toFixed(1):"—";
+  const avgWd=wHrs.length?Math.round(wHrs.reduce((a,h)=>a+h.wd,0)/wHrs.length):0;
+  const maxGust=wHrs.length?Math.max(...wHrs.map(h=>h.wg)).toFixed(1):"—";
+  const avgGR=wHrs.length&&+avgWs>0?(wHrs.reduce((a,h)=>a+(h.ws>0.5?h.wg/h.ws:1),0)/wHrs.length).toFixed(2):"—";
+  let winLabel="No flyable window found";
+  if(win&&win.idx!==-1&&wHrs.length) winLabel=`${fmtHour(wHrs[0].hr)} – ${fmtHour(wHrs[wHrs.length-1].hr+1)}`;
+  const confBand=conf>=75?"high":conf>=55?"moderate":"low";
+  const confColor={high:"rgba(255,255,255,0.8)",moderate:"hsl(45,80%,62%)",low:"hsl(10,70%,60%)"}[confBand];
+  const confDesc={high:"Forecast likely to hold",moderate:"Some variability possible",low:"Treat as tentative — recheck closer to date"}[confBand];
+  const dayLabel=day.date.toLocaleDateString("en-US",{weekday:"long",month:"short",day:"numeric"});
+
+  return (
+    <div style={{marginTop:6,padding:"12px 14px",background:cs.bg,border:`1px solid ${score>0?cs.border:"#3a1515"}`,borderRadius:9,position:"relative"}}>
+      <button onClick={onClose} style={{position:"absolute",top:8,right:10,border:"none",color:"rgba(255,255,255,0.3)",fontSize:18,lineHeight:1,padding:"0 4px",background:"none"}}>×</button>
+      <div style={{fontSize:12,fontWeight:600,color:cs.fg,marginBottom:9}}>
+        {site.name}
+        <span style={{fontWeight:400,color:"rgba(255,255,255,0.35)",marginLeft:6,fontSize:11}}>{dayLabel}</span>
+      </div>
+      {score>0?(
+        <>
+          <div style={{display:"flex",flexWrap:"wrap",gap:"8px 20px",marginBottom:9}}>
+            {[["Best window",winLabel,cs.fg],["Score",`${score} / 100`,cs.fg]].map(([l,v,c])=>(
+              <div key={l}>
+                <div style={{fontSize:9,color:"rgba(255,255,255,0.3)",textTransform:"uppercase",letterSpacing:"0.05em",marginBottom:2}}>{l}</div>
+                <div style={{fontSize:14,fontWeight:600,color:c}}>{v}</div>
+              </div>
+            ))}
+            <div>
+              <div style={{fontSize:9,color:"rgba(255,255,255,0.3)",textTransform:"uppercase",letterSpacing:"0.05em",marginBottom:2}}>Confidence</div>
+              <div style={{fontSize:14,fontWeight:600,color:confColor}}>{conf}%</div>
+              <div style={{fontSize:9,color:confColor,opacity:0.8,marginTop:1,maxWidth:150,lineHeight:1.3}}>{confDesc}</div>
+            </div>
+          </div>
+          <div style={{display:"flex",flexWrap:"wrap",gap:"8px 20px",marginBottom:10}}>
+            {[["Avg wind",`${avgWs} mph`],["Direction",`${avgWd}° ${degToCard(avgWd)}`],["Max gust",`${maxGust} mph`],["Gust ratio",avgGR]].map(([l,v])=>(
+              <div key={l}>
+                <div style={{fontSize:9,color:"rgba(255,255,255,0.3)",textTransform:"uppercase",letterSpacing:"0.05em",marginBottom:2}}>{l}</div>
+                <div style={{fontSize:12,color:"rgba(255,255,255,0.75)"}}>{v}</div>
+              </div>
+            ))}
+          </div>
+          <HourBars flyHrs={flyHrs} win={win} site={site}/>
+          <div style={{fontSize:9,color:"rgba(255,255,255,0.22)",marginTop:3,lineHeight:1.4}}>
+            8am–5pm hourly · highlighted = best 3-hr window · dashed = ideal range ({site.minMph}–{site.maxMph} mph)
+          </div>
+          {site.note&&<div style={{marginTop:6,fontSize:10,color:"rgba(255,255,255,0.28)",fontStyle:"italic"}}>{site.note}</div>}
+        </>
+      ):(
+        <div>
+          <div style={{fontSize:12,color:"rgba(255,255,255,0.35)",marginBottom:6}}>No flyable 3-hr window found for this day.</div>
+          {siteIsClosed(site)&&<div style={{fontSize:11,color:"#e05050"}}>⚠ South aspect closed Apr 1 – Sep 30 (Dory boat launching)</div>}
+          {flyHrs&&flyHrs.length>0&&(
+            <>
+              <HourBars flyHrs={flyHrs} win={win} site={site}/>
+              <div style={{fontSize:9,color:"rgba(255,255,255,0.2)",marginTop:3}}>8am–5pm hourly wind — all hours below threshold or blocked</div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function App(){
+  const [results,setResults]=useState(null);
+  const [loading,setLoading]=useState(true);
+  const [err,setErr]=useState(null);
+  const [sel,setSel]=useState(null);
+  const [updated,setUpdated]=useState(null);
+
+  async function loadAll(){
+    setLoading(true); setErr(null);
+    try{
+      const data=[];
+      for(let i=0;i<SITES.length;i++){
+        if(i>0) await new Promise(r=>setTimeout(r,350));
+        data.push(await loadSite(SITES[i]));
+      }
+      setResults(data); setUpdated(new Date());
+    }catch(e){ setErr(e.message); }
+    finally{ setLoading(false); }
+  }
+  useEffect(()=>{ loadAll(); },[]);
+
+  const selResult=sel?results&&results.find(r=>r.site.id===sel.sid):null;
+  const dayLabels=results&&results[0]?results[0].days:[];
+
+  return (
+    <div style={{fontFamily:"inherit",padding:"14px 12px",maxWidth:640,margin:"0 auto"}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+        <div>
+          <div style={{fontSize:15,fontWeight:600,color:"var(--color-text-primary)",letterSpacing:"-0.01em"}}>🪂 Dune soaring conditions</div>
+          <div style={{fontSize:10,color:"var(--color-text-tertiary)",marginTop:2}}>
+            {updated?`Updated ${updated.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"})} · tap a cell for details`:loading?"Loading forecasts…":"Ready"}
+          </div>
+        </div>
+        <button onClick={loadAll} disabled={loading} style={{fontSize:12,padding:"5px 11px"}}>
+          {loading?"…":"↻ Refresh"}
+        </button>
+      </div>
+
+      {err&&<div style={{padding:"8px 10px",background:"var(--color-background-danger)",border:"1px solid var(--color-border-danger)",borderRadius:7,color:"var(--color-text-danger)",fontSize:12,marginBottom:10}}>{err}</div>}
+      {loading&&!results&&<div style={{textAlign:"center",padding:"40px 0",color:"var(--color-text-tertiary)",fontSize:12}}>Fetching 6-site forecasts from Open-Meteo…</div>}
+
+      {results&&(
+        <div style={{overflowX:"auto",WebkitOverflowScrolling:"touch"}}>
+          <table style={{borderCollapse:"separate",borderSpacing:"0 3px",width:"100%",minWidth:430}}>
+            <thead>
+              <tr>
+                <th style={{width:96,padding:"0 8px 6px 0",textAlign:"left",fontSize:10,color:"var(--color-text-tertiary)",fontWeight:400,borderBottom:"1px solid var(--color-border-tertiary)"}}>Site</th>
+                {dayLabels.map((d,i)=>{
+                  const today=new Date(); today.setHours(0,0,0,0);
+                  const dd=new Date(d.date); dd.setHours(0,0,0,0);
+                  const diff=Math.round((dd-today)/86400000);
+                  const pri=diff===0?"Today":diff===1?"Tmrw":dd.toLocaleDateString("en-US",{weekday:"short"});
+                  const sub=dd.toLocaleDateString("en-US",{month:"short",day:"numeric"});
+                  return (
+                    <th key={i} style={{padding:"0 2px 6px",textAlign:"center",fontSize:10,color:"var(--color-text-tertiary)",fontWeight:400,borderBottom:"1px solid var(--color-border-tertiary)",minWidth:54}}>
+                      <div style={{fontWeight:500,color:"var(--color-text-secondary)"}}>{pri}</div>
+                      <div>{sub}</div>
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {results.map(({site,days})=>{
+                const closed=siteIsClosed(site);
+                return (
+                  <tr key={site.id}>
+                    <td style={{padding:"2px 8px 2px 0",verticalAlign:"middle"}}>
+                      <div style={{display:"flex",alignItems:"center",gap:5}}>
+                        <div style={{width:5,height:5,borderRadius:"50%",background:TIER_COLORS[site.tier],flexShrink:0,boxShadow:`0 0 5px ${TIER_COLORS[site.tier]}90`}}/>
+                        <div>
+                          <div style={{fontSize:11,fontWeight:500,color:"var(--color-text-primary)",whiteSpace:"nowrap"}}>
+                            {site.short}{closed&&<span style={{color:"#e05050",marginLeft:3,fontSize:9,fontWeight:400}}>S closed</span>}
+                          </div>
+                          <div style={{fontSize:9,color:"var(--color-text-tertiary)"}}>{site.drive}</div>
+                        </div>
+                      </div>
+                    </td>
+                    {days.map((day,di)=>{
+                      const isSelected=sel&&sel.sid===site.id&&sel.di===di;
+                      const cs=cellStyle(day.score);
+                      const confColor=day.conf>=75?"rgba(255,255,255,0.65)":day.conf>=55?"hsl(45,80%,60%)":"hsl(10,70%,58%)";
+                      return (
+                        <td key={di} style={{padding:"2px"}}>
+                          <div onClick={()=>setSel(isSelected?null:{sid:site.id,di})}
+                            style={{background:cs.bg,border:`1px solid ${isSelected?cs.fg:cs.border}`,borderRadius:5,padding:"5px 3px",textAlign:"center",cursor:"pointer",userSelect:"none",WebkitTapHighlightColor:"transparent",minHeight:46,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:1,transition:"border-color 0.1s"}}>
+                            <div style={{color:cs.fg,fontSize:16,fontWeight:700,lineHeight:1,fontVariantNumeric:"tabular-nums"}}>{day.score>0?day.score:"—"}</div>
+                            {day.score>0&&<div style={{fontSize:9,color:confColor,lineHeight:1}}>{day.conf}% conf</div>}
+                          </div>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {sel&&selResult&&<Detail res={selResult} di={sel.di} onClose={()=>setSel(null)}/>}
+
+      {results&&(
+        <div style={{marginTop:12,padding:"8px 10px",background:"var(--color-background-secondary)",borderRadius:8,border:"1px solid var(--color-border-tertiary)"}}>
+          <div style={{display:"flex",flexWrap:"wrap",gap:"5px 14px",marginBottom:6}}>
+            {[[1,"< 35 no-go"],[38,"35–64 marginal"],[70,"65–84 good"],[88,"85+ ideal"]].map(([sc,lbl])=>{
+              const cs=cellStyle(sc);
+              return (
+                <div key={lbl} style={{display:"flex",alignItems:"center",gap:4}}>
+                  <div style={{width:18,height:12,background:cs.bg,border:`1px solid ${cs.border}`,borderRadius:3}}/>
+                  <span style={{fontSize:10,color:"var(--color-text-tertiary)"}}>{lbl}</span>
+                </div>
+              );
+            })}
+          </div>
+          <div style={{display:"flex",flexWrap:"wrap",gap:"3px 10px",marginBottom:5}}>
+            {SITES.map(s=>(
+              <div key={s.id} style={{display:"flex",alignItems:"center",gap:3}}>
+                <div style={{width:5,height:5,borderRadius:"50%",background:TIER_COLORS[s.tier]}}/>
+                <span style={{fontSize:10,color:"var(--color-text-tertiary)"}}>{s.short} ({s.drive})</span>
+              </div>
+            ))}
+          </div>
+          <div style={{fontSize:9,color:"var(--color-text-tertiary)",lineHeight:1.5}}>
+            Scoring: best 3-hr window 8am–5pm · wind 10–15 mph (12+ at Kiwanda) · gust ratio &lt;1.25<br/>
+            Confidence: forecast age decay × wind stability · EN A / Mojo 6 parameters · data: Open-Meteo
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+  </script>
+</body>
+</html>

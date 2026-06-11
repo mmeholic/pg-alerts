@@ -1,0 +1,43 @@
+name: Check dune soaring conditions
+
+on:
+  schedule:
+    # 8 AM Pacific (UTC-7 during PDT, UTC-8 during PST)
+    # Using 15:00 UTC which is 8am PDT — close enough year-round
+    - cron: "0 15 * * *"
+
+  # Also allow running manually from the Actions tab
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (print alert without sending to Pushover)"
+        required: false
+        default: "false"
+        type: boolean
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run scorer
+        env:
+          PUSHOVER_TOKEN: ${{ secrets.PUSHOVER_TOKEN }}
+          PUSHOVER_USER:  ${{ secrets.PUSHOVER_USER }}
+          DRY_RUN: ${{ inputs.dry_run == true && '1' || '0' }}
+          SCORE_THRESHOLD: "75"
+          CONF_THRESHOLD:  "50"
+          ALERT_DAYS:      "4"
+        run: python scorer.py
